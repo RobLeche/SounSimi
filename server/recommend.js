@@ -170,7 +170,8 @@ export async function recommend(cfg, song, artist) {
       queryInfo = data.query || {};
       model = used;
     } catch (err) {
-      aiNotice = `AI explanations unavailable (${err.message}) — showing matches ranked by listening data.`;
+      const reason = err instanceof ApiError ? ` (${err.message.replace(/\.$/, "")})` : "";
+      aiNotice = `AI ranking was unavailable${reason}. These picks are ranked by listening data instead.`;
     }
   }
 

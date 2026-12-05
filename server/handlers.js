@@ -1,6 +1,6 @@
-import { ApiError, getQuery, readJsonBody, route, sendJson } from "./http.js";
+import { ApiError, getQuery, route, sendJson, trackUpstream } from "./http.js";
 import { config } from "./env.js";
-import { bumpPopular, cacheGet, cacheSet, getPopular } from "./cache.js";
+import { bumpPopular, cacheGet, cacheSet, getPopular, overLimit } from "./cache.js";
 import { recommend } from "./recommend.js";
 import * as deezer from "./sources/deezer.js";
 import * as itunes from "./sources/itunes.js";
@@ -8,12 +8,15 @@ import { trackKey } from "./sources/normalize.js";
 import { appleDeveloperToken } from "./apple.js";
 
 const DAY = 86400;
+const FRESH_SEARCHES_PER_MINUTE = 20;
+const clientIp = (req) =>
+  String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim() || req.headers?.["x-real-ip"] || req.socket?.remoteAddress || "unknown";
 const cdn = (sMaxAge, swr = sMaxAge * 7) => ({ "Cache-Control": `public, max-age=0, s-maxage=${sMaxAge}, stale-while-revalidate=${swr}` });
 
 // GET /api/recommend?song=…&artist=…
 export const recommendHandler = route(async (req, res, env) => {
   const cfg = config(env);
-  const input = req.method === "POST" ? await readJsonBody(req) : getQuery(req);
+  const input = getQuery(req);
   // Cache key includes which sources are configured, so adding a key later
   // doesn't keep serving older, lower-quality cached results.
   const variant = `${cfg.geminiKey ? "ai" : "raw"}${cfg.lastfmKey ? "+lf" : ""}`;
@@ -24,17 +27,25 @@ export const recommendHandler = route(async (req, res, env) => {
   let cacheStatus = "HIT";
   if (!result) {
     cacheStatus = "MISS";
-    result = await recommend(cfg, input.song, input.artist);
+    // Only fresh searches cost upstream quota, so only they count toward the limit.
+    if (await overLimit(cfg.redis, clientIp(req), FRESH_SEARCHES_PER_MINUTE)) {
+      throw new ApiError(429, "slow_down", "That's a lot of digging in one minute. Give it a few seconds and try again.");
+    }
+    const run = await trackUpstream(() => recommend(cfg, input.song, input.artist));
+    result = run.value;
+    if (run.failures) result.meta.partial = true;
     // Full AI results are cached for 30 days; listening-data-only results for a
-    // shorter time so they upgrade once Gemini quota is available again.
-    const ttl = result.meta.model ? 30 * DAY : result.meta.aiNotice ? 3600 : 7 * DAY;
+    // shorter time so they upgrade once Gemini quota is back. Results built while
+    // a source was failing are kept for 10 minutes only.
+    const ttl = result.meta.partial ? 600 : result.meta.model ? 30 * DAY : result.meta.aiNotice ? 3600 : 7 * DAY;
     await cacheSet(cfg.redis, key, result, ttl);
     const canonical = keyFor(result.query.song, result.query.artist);
     if (canonical !== key) await cacheSet(cfg.redis, canonical, result, ttl);
   }
-  await bumpPopular(cfg.redis, { song: result.query.song, artist: result.query.artist });
+  // Only songs confirmed on Deezer reach the public "Popular" list, never raw input.
+  if (result.query.deezerId) await bumpPopular(cfg.redis, { song: result.query.song, artist: result.query.artist });
 
-  const edge = result.meta.aiNotice ? cdn(600, 3600) : cdn(DAY, 7 * DAY);
+  const edge = result.meta.aiNotice || result.meta.partial ? cdn(600, 3600) : cdn(DAY, 7 * DAY);
   sendJson(res, 200, { ...result, meta: { ...result.meta, cache: cacheStatus } }, { ...edge, "X-Cache": cacheStatus });
 });
 

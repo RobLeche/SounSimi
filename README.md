@@ -1,12 +1,15 @@
 # SoundSimilar
 
-Find **real** songs that share the same soul as one you love, across genres, eras and artists. Start typing, pick a real track from the autocomplete, and get:
+Drop in a song you love and get **real** tracks with the same energy, each with a reason it fits. Built for DJs and diggers who are tired of radio handing back the same songs. Free, no signup.
 
-- **6 sonic matches by other artists** and **5 deep cuts by the same artist**
-- 30-second previews, artwork, match scores and the reason each song matches
+- **6 matches by other artists** and **5 deep cuts by the same artist**
+- **Match on**: steer the list toward picks that share the sound, instruments, mood, energy or lyrics
+- **Crate**: keep tracks across searches, reorder them, and save the crate to Spotify, Apple Music or a copied tracklist. Stored in the browser, no account
+- 30-second previews, and the seed track's waveform drawn from its preview
 - Links to Spotify, Apple Music, YouTube Music and Deezer
-- **Save as a playlist** to Spotify or Apple Music, or copy the tracklist
 - **Shareable links**: every result page has its own URL (`?song=…&artist=…`)
+
+What it doesn't do (yet): analyze the audio itself. Matches come from what the same listeners play (Last.fm, Deezer) and what Gemini knows about each song. The copy on the site says so.
 
 ## How it finds real songs (not made-up ones)
 
@@ -35,6 +38,7 @@ Find **real** songs that share the same soul as one you love, across genres, era
 npm install
 cp .env.example .env   # fill in keys
 npm run dev            # → http://127.0.0.1:5173
+npm test               # Node's built-in test runner, no extra packages
 ```
 
 | Variable | Needed? | Where to get it |
@@ -59,7 +63,9 @@ Deezer and iTunes need no key.
 2. **Upstash Redis** (optional, free tier) stores AI results for 30 days, shared across all server instances.
 3. **In-memory cache** inside each running function.
 
-Results ranked without AI are cached for only an hour, so they're upgraded once Gemini is available again. The home screen shows **Popular** searches, tracked in Redis when it's connected.
+Results built while Deezer or Last.fm was failing (rate limit, outage) are cached for only 10 minutes, so one bad minute doesn't stick for a month. Results ranked without AI are cached for only an hour, so they're upgraded once Gemini is available again. The home screen shows **Popular** searches, tracked in Redis when it's connected. Only songs confirmed on Deezer are counted, so typed text can't reach the home page.
+
+Fresh (uncached) searches are limited to 20 per minute per IP address, so one visitor can't burn the day's Gemini quota. When a Gemini model runs out of quota, the server falls back to the lighter models, which have their own quota.
 
 ## Save to Spotify
 
@@ -114,5 +120,10 @@ server/recommend.js  Candidate gathering, ranking, fallbacks
 server/gemini.js     Gemini ranking (constrained to real candidate ids)
 server/sources/      Deezer, Last.fm, iTunes clients
 server/cache.js      Memory + Upstash Redis cache, popular searches
-src/                 React app (SearchBox autocomplete, results, playlists, sharing)
+src/                 React app (SearchBox autocomplete, deck + waveform, crate, playlists, sharing)
+test/                Pipeline tests (Gemini can't add songs, title matching, failure tracking)
 ```
+
+## Design
+
+Built around the customer docs: a hobbyist DJ who digs for tracks late at night and distrusts hype. The look is a DJ booth at 1 a.m.: warm dark surfaces with restrained glass, one accent (Amber Glow `#FF9A3C`), and the six-color brand gradient used only on the waveform. Score, slot and year readouts are monospace, like a deck display. Design pass done with unslop by Damir Sokolovsky ([@heydamir](https://x.com/heydamir)), CC BY 4.0.

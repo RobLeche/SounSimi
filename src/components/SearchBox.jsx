@@ -40,7 +40,7 @@ export default function SearchBox({ onPick, busy, initial }) {
         setItems(results);
         setActive(results.length ? 0 : -1);
         setOpen(true);
-        setHint(results.length ? null : "No songs found — check the spelling.");
+        setHint(results.length ? null : "Nothing in the catalog by that name. Check the spelling, or try the artist.");
       } catch (err) {
         if (err.name !== "AbortError") setHint("Suggestions are unavailable right now.");
       } finally {
@@ -73,7 +73,7 @@ export default function SearchBox({ onPick, busy, initial }) {
       const [song, artist] = text.split(" — ");
       return onPick({ song, artist });
     }
-    setHint(text.trim().length < 2 ? "Type a song or artist name." : "Pick a song from the suggestions.");
+    setHint(text.trim().length < 2 ? "Type a song or artist name." : "Pick the exact song from the list so we match the right version.");
   };
 
   const onKeyDown = (e) => {
@@ -96,11 +96,12 @@ export default function SearchBox({ onPick, busy, initial }) {
 
   return (
     <div className="searchbox" ref={wrapRef}>
-      <label className="field">
-        <span>Song or artist</span>
+      <label className="sr-only" htmlFor={`${listId}-input`}>Song or artist</label>
+      <div className="search-row">
         <div className="input-wrap">
           <SearchIcon />
           <input
+            id={`${listId}-input`}
             value={text}
             onChange={(e) => {
               pickedRef.current = null;
@@ -109,7 +110,7 @@ export default function SearchBox({ onPick, busy, initial }) {
             }}
             onFocus={() => items.length && setOpen(true)}
             onKeyDown={onKeyDown}
-            placeholder="Start typing… e.g. Bohemian Rhapsody"
+            placeholder="Drop in a song you love"
             autoComplete="off"
             spellCheck="false"
             role="combobox"
@@ -120,10 +121,13 @@ export default function SearchBox({ onPick, busy, initial }) {
           />
           {loading && <SpinnerIcon />}
         </div>
-      </label>
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>
+          {busy ? <><SpinnerIcon /> Digging</> : "Find matches"}
+        </button>
+      </div>
 
       {showList && (
-        <ul className="suggestions glass" id={listId} role="listbox">
+        <ul className="suggestions" id={listId} role="listbox">
           {items.map((it, i) => (
             <li
               key={`${it.song}-${it.artist}-${i}`}
@@ -147,9 +151,6 @@ export default function SearchBox({ onPick, busy, initial }) {
 
       {hint && <p className="hint">{hint}</p>}
 
-      <button type="button" className="btn-primary" disabled={busy} onClick={submit}>
-        {busy ? <><SpinnerIcon /> Finding real matches…</> : <><SearchIcon /> Find similar songs</>}
-      </button>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 // Deezer public API — free, no key. https://developers.deezer.com/api
-import { fetchJson } from "../http.js";
+import { fetchJson, noteUpstreamFailure } from "../http.js";
 import { normTitle, sameArtist } from "./normalize.js";
 
 const BASE = "https://api.deezer.com";
@@ -7,9 +7,14 @@ const BASE = "https://api.deezer.com";
 async function get(path) {
   try {
     const { ok, body } = await fetchJson(`${BASE}${path}`, {}, 6000);
-    if (!ok || !body || body.error) return null;
-    return body;
+    // Deezer answers 200 with { error } for quota (code 4) and outages; "no data" (800) is a real empty answer.
+    if (!ok || !body || (body.error && body.error.code !== 800)) {
+      noteUpstreamFailure();
+      return null;
+    }
+    return body.error ? null : body;
   } catch {
+    noteUpstreamFailure();
     return null;
   }
 }
@@ -36,10 +41,12 @@ export async function searchTracks(q, limit = 10) {
 // Best Deezer match for a title + artist, or null.
 export async function findTrack(title, artist) {
   const results = await searchTracks(`${title} ${artist}`, 10);
-  const wantTitle = normTitle(title);
+  // A title that is only brackets ("(Interlude)") normalizes to "", which would match anything.
+  const norm = (x) => normTitle(x) || String(x).toLowerCase().trim();
+  const wantTitle = norm(title);
   return (
-    results.find((t) => sameArtist(t.artist, artist) && normTitle(t.title) === wantTitle) ||
-    results.find((t) => sameArtist(t.artist, artist) && normTitle(t.title).includes(wantTitle)) ||
+    results.find((t) => sameArtist(t.artist, artist) && norm(t.title) === wantTitle) ||
+    results.find((t) => sameArtist(t.artist, artist) && norm(t.title).includes(wantTitle)) ||
     null
   );
 }

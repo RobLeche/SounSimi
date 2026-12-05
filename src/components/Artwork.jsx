@@ -2,27 +2,20 @@ import { useState } from "react";
 import { PauseIcon, PlayIcon } from "./Icons.jsx";
 import { previewUrl } from "../api.js";
 
-// Deterministic gradient so tracks without artwork still look distinct.
-function hue(text) {
-  let h = 0;
-  for (const ch of text) h = (h * 31 + ch.charCodeAt(0)) % 360;
-  return h;
-}
-
-export default function Artwork({ track, size = 72, playing, onTogglePreview }) {
-  const h = hue(`${track.song}${track.artist}`);
+export default function Artwork({ track, size = 64, playing, onTogglePreview }) {
   const [broken, setBroken] = useState(null);
+  const src = previewUrl(track);
   return (
-    <div className="art" style={{ width: size, height: size }}>
+    <div className={`art ${playing ? "is-playing" : ""}`} style={{ width: size, height: size }}>
       {track.artwork && broken !== track.artwork ? (
         <img src={track.artwork} alt="" loading="lazy" onError={() => setBroken(track.artwork)} />
       ) : (
-        <div className="art-fallback" style={{ background: `linear-gradient(135deg, hsl(${h} 80% 60%), hsl(${(h + 60) % 360} 80% 45%))` }} />
+        <div className="art-fallback" aria-hidden="true">{(track.song || "?").trim().charAt(0)}</div>
       )}
-      {previewUrl(track) && (
+      {src && (
         <button
           type="button"
-          className={`art-play ${playing ? "is-playing" : ""}`}
+          className="art-play"
           onClick={onTogglePreview}
           aria-label={playing ? `Pause preview of ${track.song}` : `Play 30-second preview of ${track.song}`}
         >

@@ -81,6 +81,15 @@ export async function completeSpotifyLogin(clientId) {
   return pending ? { pending, token: body.access_token } : null;
 }
 
+class SpotifyError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+// These stop a playlist save; anything else just skips one song.
+const FATAL = new Set(["expired", "forbidden", "rate_limited"]);
+
 async function api(token, path, init = {}) {
   const res = await fetch(`${API}${path}`, {
     ...init,
@@ -88,14 +97,14 @@ async function api(token, path, init = {}) {
   });
   if (res.status === 401) {
     ss.del(K.token);
-    throw new Error("Your Spotify session expired — click Save to Spotify again.");
+    throw new SpotifyError("expired", "Your Spotify session expired — click Save to Spotify again.");
   }
   if (res.status === 403) {
-    throw new Error("Spotify refused access. This app is in Spotify Development Mode, so the app owner must add your Spotify account under User Management in the Spotify developer dashboard (max 5 users).");
+    throw new SpotifyError("forbidden", "Spotify refused access. This app is in Spotify Development Mode, so the app owner must add your Spotify account under User Management in the Spotify developer dashboard (max 5 users).");
   }
-  if (res.status === 429) throw new Error("Spotify is rate-limiting requests. Try again in a minute.");
+  if (res.status === 429) throw new SpotifyError("rate_limited", "Spotify is rate-limiting requests. Try again in a minute.");
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body?.error?.message || `Spotify error ${res.status}`);
+  if (!res.ok) throw new SpotifyError("http_" + res.status, body?.error?.message || `Spotify error ${res.status}`);
   return body;
 }
 
@@ -110,7 +119,10 @@ async function findUri(token, { song, artist }) {
 export async function savePlaylist(token, { name, description, tracks }) {
   const uris = [];
   for (const t of tracks) {
-    const uri = await findUri(token, t).catch((e) => { if (/refused|rate|expired/.test(e.message)) throw e; return null; });
+    const uri = await findUri(token, t).catch((e) => {
+      if (FATAL.has(e.code)) throw e;
+      return null;
+    });
     if (uri && !uris.includes(uri)) uris.push(uri);
   }
   if (!uris.length) throw new Error("None of these songs could be found on Spotify.");

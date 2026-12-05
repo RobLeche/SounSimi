@@ -89,7 +89,8 @@ async function generate(cfg, prompt, schema, temperature = 0.4) {
       return { data: JSON.parse(text.replace(/```json|```/g, "").trim()), model };
     } catch (err) {
       lastErr = err;
-      if (!(err instanceof ApiError) || err.code !== "model_not_found") throw err;
+      // Quota is counted per model, so a rate-limited model can still fall back to a lighter one.
+      if (!(err instanceof ApiError) || !["model_not_found", "rate_limited"].includes(err.code)) throw err;
     }
   }
   throw lastErr;

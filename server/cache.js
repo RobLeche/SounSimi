@@ -71,3 +71,19 @@ export async function getPopular(redisCfg, n = 8) {
     : [...memPopular.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([m]) => m);
   return members.map((m) => { try { return JSON.parse(m); } catch { return null; } }).filter(Boolean);
 }
+
+// ---- Fixed-window rate limit (per minute). Redis when available, else per instance. ----
+const memHits = new Map();
+
+export async function overLimit(redisCfg, id, limit) {
+  const key = `rl:${id}:${Math.floor(Date.now() / 60000)}`;
+  let count = await redis(redisCfg, ["INCR", key]);
+  if (typeof count === "number") {
+    if (count === 1) await redis(redisCfg, ["EXPIRE", key, "60"]);
+  } else {
+    if (memHits.size > 5000) memHits.clear();
+    count = (memHits.get(key) || 0) + 1;
+    memHits.set(key, count);
+  }
+  return count > limit;
+}

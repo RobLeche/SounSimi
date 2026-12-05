@@ -4,10 +4,13 @@ import { readUrlState, shareResults, syncUrl, tracklistText } from "./lib/share.
 import { completeSpotifyLogin, savePlaylist, startSpotifySave } from "./lib/spotify.js";
 import { prepareAppleMusic, saveToAppleMusic } from "./lib/appleMusic.js";
 import Artwork from "./components/Artwork.jsx";
-import MatchCard, { SOURCE_LABELS } from "./components/MatchCard.jsx";
+import Crate from "./components/Crate.jsx";
+import MatchCard, { MATCH_TAGS, SOURCE_LABELS } from "./components/MatchCard.jsx";
 import SearchBox from "./components/SearchBox.jsx";
 import TrackLinks from "./components/TrackLinks.jsx";
-import { AppleMusicIcon, CopyIcon, ShareIcon, SpinnerIcon, SpotifyIcon, WaveformIcon } from "./components/Icons.jsx";
+import Waveform from "./components/Waveform.jsx";
+import { AppleMusicIcon, CheckIcon, CopyIcon, CrateIcon, PlusIcon, ShareIcon, SpinnerIcon, SpotifyIcon } from "./components/Icons.jsx";
+import { crateKey, loadCrate, move, storeCrate, toCrateItem } from "./lib/crate.js";
 
 const EXAMPLES = [
   { song: "Dreams", artist: "Fleetwood Mac" },
@@ -17,19 +20,29 @@ const EXAMPLES = [
 ];
 
 const ERROR_HINTS = {
-  not_found: "Pick the song from the dropdown so we search the exact catalog entry.",
+  not_found: "Pick the song from the list so we match the exact catalog entry.",
   network: "Check your connection, or start the app with `npm run dev` so the /api routes are available.",
   timeout: "One of the music services was slow. Trying again usually works.",
+  slow_down: "Searches you've already run are cached and still load instantly.",
 };
 
-function SkeletonCard({ i }) {
+const STEER = [{ id: "all", label: "Everything" }, ...Object.entries(MATCH_TAGS).map(([id, label]) => ({ id, label }))];
+
+const HOW = [
+  "Pick the exact song from the catalog, so we never guess which version you mean.",
+  "We pull real candidates from Last.fm listening data and Deezer radio: tracks the same crowd actually plays.",
+  "Each pick comes with the reason it fits, a 30-second preview, and a spot in your crate.",
+];
+
+function SkeletonSlot({ i }) {
   return (
-    <div className="glass card skeleton" style={{ animationDelay: `${i * 0.1}s` }}>
+    <div className="slot skeleton" style={{ "--i": i }} aria-hidden="true">
+      <span className="slot-no mono">{String(i + 1).padStart(2, "0")}</span>
       <div className="sk sk-art" />
       <div className="sk-lines">
-        <div className="sk sk-line" style={{ width: "60%" }} />
-        <div className="sk sk-line" style={{ width: "35%" }} />
-        <div className="sk sk-line" style={{ width: "85%" }} />
+        <div className="sk sk-line" style={{ width: "45%" }} />
+        <div className="sk sk-line" style={{ width: "25%" }} />
+        <div className="sk sk-line" style={{ width: "80%" }} />
       </div>
     </div>
   );
@@ -40,20 +53,35 @@ function ChipRow({ label, items, onPick }) {
   return (
     <div className="chips">
       <span className="chips-label">{label}</span>
-      {items.map((ex) => (
-        <button type="button" key={`${ex.song}-${ex.artist}`} className="chip" onClick={() => onPick(ex)}>
-          {ex.song} <em>· {ex.artist}</em>
-        </button>
-      ))}
+      <div className="chips-list">
+        {items.map((ex) => (
+          <button type="button" key={`${ex.song}-${ex.artist}`} className="chip" onClick={() => onPick(ex)}>
+            {ex.song} <span>{ex.artist}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
 
 const playlistFrom = (results) => ({
   name: `SoundSimilar: ${results.query.song} – ${results.query.artist}`,
-  description: `Songs that sound like "${results.query.song}" by ${results.query.artist}, found with SoundSimilar.`,
+  description: `Songs with the same energy as "${results.query.song}" by ${results.query.artist}, found with SoundSimilar.`,
   tracks: [results.query, ...results.matches, ...results.sameArtistMatches].map((t) => ({ song: t.song, artist: t.artist })),
 });
+
+const cratePlaylist = (items) => ({
+  name: `SoundSimilar crate · ${new Date().toLocaleDateString()}`,
+  description: "A crate dug with SoundSimilar.",
+  tracks: items.map((t) => ({ song: t.song, artist: t.artist })),
+});
+
+// Steer: picks that share the chosen quality move to the top, best match first.
+function steered(list, steer) {
+  if (!list || steer === "all") return list || [];
+  const hit = list.filter((m) => m.tags?.[steer]);
+  return [...hit, ...list.filter((m) => !m.tags?.[steer])];
+}
 
 export default function App() {
   const [current, setCurrent] = useState(() => readUrlState());
@@ -67,6 +95,10 @@ export default function App() {
   const [playingUrl, setPlayingUrl] = useState(null);
   const [toast, setToast] = useState(null);
   const [saving, setSaving] = useState(null);
+  const [progress, setProgress] = useState(0);
+  const [steer, setSteer] = useState("all");
+  const [crate, setCrate] = useState(loadCrate);
+  const [crateOpen, setCrateOpen] = useState(false);
   const audioRef = useRef(null);
   const abortRef = useRef(null);
   const resultsRef = useRef(null);
@@ -91,6 +123,7 @@ export default function App() {
     setError(null);
     setResults(null);
     setActiveTab(tab);
+    setSteer("all");
     audioRef.current?.pause();
     setPlayingUrl(null);
     if (push) syncUrl({ song, artist, tab });
@@ -157,6 +190,8 @@ export default function App() {
     };
   }, [search, notify]);
 
+  useEffect(() => storeCrate(crate), [crate]);
+
   useEffect(() => {
     if (results && config.appleMusic) prepareAppleMusic().catch(() => {});
   }, [results, config.appleMusic]);
@@ -171,6 +206,7 @@ export default function App() {
     }
     audio.src = url;
     audio.volume = 0.6;
+    setProgress(0);
     audio.play().then(() => setPlayingUrl(url)).catch(() => {
       setPlayingUrl(null);
       notify("Preview isn't available for this track.", { error: true });
@@ -211,10 +247,10 @@ export default function App() {
     }
   };
 
-  const onSpotify = async () => {
+  const onSpotify = async (playlist = playlistFrom(results)) => {
     setSaving("spotify");
     try {
-      const r = await startSpotifySave(config.spotifyClientId, playlistFrom(results));
+      const r = await startSpotifySave(config.spotifyClientId, playlist);
       notify(`Saved ${r.added} songs to Spotify${r.missing ? ` (${r.missing} not found)` : ""}.`, { link: r.url, linkLabel: "Open playlist" });
     } catch (err) {
       notify(err.message, { error: true });
@@ -223,10 +259,10 @@ export default function App() {
     }
   };
 
-  const onApple = async () => {
+  const onApple = async (playlist = playlistFrom(results)) => {
     setSaving("apple");
     try {
-      const r = await saveToAppleMusic(playlistFrom(results));
+      const r = await saveToAppleMusic(playlist);
       notify(`Saved ${r.added} songs to your Apple Music library${r.missing ? ` (${r.missing} not found)` : ""}.`);
     } catch (err) {
       notify(err?.message || "Apple Music sign-in was cancelled.", { error: true });
@@ -235,26 +271,73 @@ export default function App() {
     }
   };
 
-  const list = activeTab === "other" ? results?.matches : results?.sameArtistMatches;
+  const inCrate = new Set(crate.map(crateKey));
+  const toggleCrate = (track) => {
+    const key = crateKey(track);
+    setCrate((cur) => (cur.some((t) => crateKey(t) === key) ? cur.filter((t) => crateKey(t) !== key) : [...cur, toCrateItem(track, results?.query)]));
+  };
+  const addAllToCrate = () => {
+    const fresh = list.filter((m) => !inCrate.has(crateKey(m)));
+    setCrate((cur) => [...cur, ...fresh.map((m) => toCrateItem(m, results.query))]);
+    notify(fresh.length ? `Added ${fresh.length} ${fresh.length === 1 ? "track" : "tracks"} to your crate.` : "These are all in your crate already.");
+  };
+  const onCopyCrate = async () => {
+    try {
+      await navigator.clipboard.writeText(`SoundSimilar crate\n\n${crate.map((t) => `${t.song} — ${t.artist}`).join("\n")}`);
+      notify("Crate tracklist copied. Paste it into TuneMyMusic or Soundiiz to import it anywhere.");
+    } catch {
+      notify("Couldn't copy the tracklist.", { error: true });
+    }
+  };
+  const clearCrate = () => {
+    if (window.confirm(`Empty your crate? This removes ${crate.length} ${crate.length === 1 ? "track" : "tracks"}.`)) setCrate([]);
+  };
+
+  const rawList = activeTab === "other" ? results?.matches : results?.sameArtistMatches;
+  const list = steered(rawList, steer);
+  const canSteer = (rawList || []).some((m) => Object.values(m.tags || {}).some(Boolean));
+  const steerHits = steer === "all" ? 0 : (rawList || []).filter((m) => m.tags?.[steer]).length;
+  const seedPreview = results ? previewUrl(results.query) : null;
+  const seedPlaying = !!seedPreview && playingUrl === seedPreview;
   const popularChips = popular.length >= 3 ? popular.slice(0, 6) : EXAMPLES;
   const sourceNames = (results?.meta?.sources || []).map((s) => SOURCE_LABELS[s] || s);
 
   return (
     <div className="app">
-      <div className="bg" aria-hidden="true">
-        <span className="blob b1" /><span className="blob b2" /><span className="blob b3" /><span className="blob b4" />
-        <div className="noise" />
-      </div>
-      <audio ref={audioRef} onEnded={() => setPlayingUrl(null)} />
+      <div className="ambient" aria-hidden="true" />
+      <audio
+        ref={audioRef}
+        onEnded={() => {
+          setPlayingUrl(null);
+          setProgress(0);
+        }}
+        onTimeUpdate={(e) => setProgress(e.currentTarget.duration ? e.currentTarget.currentTime / e.currentTarget.duration : 0)}
+      />
 
-      <header className="hero">
-        <button type="button" className="logo" onClick={reset} aria-label="SoundSimilar home"><WaveformIcon /></button>
-        <h1>Sound<span>Similar</span></h1>
-        <p className="muted">Discover real songs that share the same soul — across genres, eras, and artists.</p>
+      <header className="topbar">
+        <button type="button" className="wordmark" onClick={reset} aria-label="SoundSimilar, start over">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+            <rect x="2" y="9" width="2.5" height="6" rx="1.25" /><rect x="7" y="5" width="2.5" height="14" rx="1.25" />
+            <rect x="12" y="2" width="2.5" height="20" rx="1.25" /><rect x="17" y="7" width="2.5" height="10" rx="1.25" />
+          </svg>
+          SoundSimilar
+        </button>
+        <button type="button" className="btn btn-sm crate-btn" onClick={() => setCrateOpen(true)} aria-haspopup="dialog">
+          <CrateIcon /> Crate <span className="mono count">{crate.length}</span>
+        </button>
       </header>
 
       <main className="container">
-        <section className="glass panel search">
+        {!results && !loading && (
+          <section className="intro">
+            <h1>The next track, without the two hours of digging.</h1>
+            <p className="lede">
+              Drop in a song you love. Get real tracks with the same energy from other artists, plus deep cuts from the same one, each with a reason it fits. Free, no signup.
+            </p>
+          </section>
+        )}
+
+        <section className={`search glass ${results || loading ? "search-compact" : ""}`}>
           <SearchBox onPick={(t) => search(t)} busy={loading} initial={current} />
           {!results && !loading && (
             <>
@@ -264,108 +347,174 @@ export default function App() {
           )}
         </section>
 
+        {!results && !loading && !error && (
+          <ol className="how">
+            {HOW.map((text, i) => (
+              <li key={i}>
+                <span className="mono">{String(i + 1).padStart(2, "0")}</span>
+                <p>{text}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+
         {error && (
-          <div className="glass panel error card-in" role="alert">
-            <strong>Search failed</strong>
+          <div className="panel glass error rise" role="alert">
+            <strong>That search didn't go through</strong>
             <p>{error.message}</p>
             {ERROR_HINTS[error.code] && <p className="muted small">{ERROR_HINTS[error.code]}</p>}
           </div>
         )}
 
         {loading && (
-          <section className="results" aria-busy="true">
-            {[0, 1, 2].map((i) => <SkeletonCard key={i} i={i} />)}
+          <section className="results" aria-busy="true" aria-label="Digging for matches">
+            <div className="list">{[0, 1, 2, 3].map((i) => <SkeletonSlot key={i} i={i} />)}</div>
           </section>
         )}
 
         {results && (
           <section ref={resultsRef} className="results">
-            <div className="glass panel now card-in">
-              <Artwork
-                track={results.query}
-                size={112}
-                playing={playingUrl === previewUrl(results.query)}
-                onTogglePreview={() => togglePreview(previewUrl(results.query))}
-              />
-              <div className="now-body">
-                <div className="eyebrow">Analyzing</div>
-                <h2>{results.query.song}</h2>
-                <p className="muted">
-                  {results.query.artist}
-                  {results.query.year ? ` · ${results.query.year}` : ""}
-                  {results.query.genre ? ` · ${results.query.genre}` : ""}
-                </p>
-                {results.query.description && <p className="desc">{results.query.description}</p>}
-                <TrackLinks song={results.query.song} artist={results.query.artist} deezerUrl={results.query.deezerUrl} />
+            <div className="deck glass rise">
+              <div className="deck-top">
+                <Artwork track={results.query} size={96} playing={seedPlaying} onTogglePreview={() => togglePreview(seedPreview)} />
+                <div className="deck-meta">
+                  <p className="deck-label">Matching against</p>
+                  <h2>{results.query.song}</h2>
+                  <p className="deck-sub">
+                    {results.query.artist}
+                    {results.query.year ? <span className="mono"> · {results.query.year}</span> : null}
+                    {results.query.genre ? ` · ${results.query.genre}` : ""}
+                  </p>
+                </div>
               </div>
-            </div>
-
-            <div className="toolbar card-in">
-              <button type="button" className="pill pill-ghost" onClick={onShare}><ShareIcon /> Share results</button>
-              {config.spotifyClientId && (
-                <button type="button" className="pill pill-spotify" onClick={onSpotify} disabled={!!saving}>
-                  {saving === "spotify" ? <SpinnerIcon /> : <SpotifyIcon />} Save to Spotify
-                </button>
-              )}
-              {config.appleMusic && (
-                <button type="button" className="pill pill-apple" onClick={onApple} disabled={!!saving}>
-                  {saving === "apple" ? <SpinnerIcon /> : <AppleMusicIcon />} Save to Apple Music
-                </button>
-              )}
-              <button type="button" className="pill pill-ghost" onClick={onCopyList}><CopyIcon /> Copy tracklist</button>
+              <Waveform
+                seedText={`${results.query.song}${results.query.artist}`}
+                src={seedPreview}
+                playing={seedPlaying}
+                progress={seedPlaying ? progress : 0}
+                onToggle={() => togglePreview(seedPreview)}
+                onSeek={(at) => {
+                  const a = audioRef.current;
+                  if (a?.duration) a.currentTime = at * a.duration;
+                }}
+                label={seedPlaying ? `Seek in the preview of ${results.query.song}` : `Play a 30-second preview of ${results.query.song}`}
+              />
+              {results.query.description && <p className="deck-desc">{results.query.description}</p>}
+              <div className="deck-foot">
+                <TrackLinks song={results.query.song} artist={results.query.artist} deezerUrl={results.query.deezerUrl} />
+                <div className="toolbar">
+                  <button type="button" className="btn btn-sm" onClick={onShare}><ShareIcon /> Share</button>
+                  {config.spotifyClientId && (
+                    <button type="button" className="btn btn-sm" onClick={() => onSpotify()} disabled={!!saving}>
+                      {saving === "spotify" ? <SpinnerIcon /> : <SpotifyIcon />} Save list to Spotify
+                    </button>
+                  )}
+                  {config.appleMusic && (
+                    <button type="button" className="btn btn-sm" onClick={() => onApple()} disabled={!!saving}>
+                      {saving === "apple" ? <SpinnerIcon /> : <AppleMusicIcon />} Save list to Apple Music
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-sm" onClick={onCopyList}><CopyIcon /> Copy tracklist</button>
+                </div>
+              </div>
             </div>
 
             {results.meta?.aiNotice && <p className="notice">{results.meta.aiNotice}</p>}
 
-            <div className="glass segmented" role="tablist">
-              <button role="tab" aria-selected={activeTab === "other"} className={activeTab === "other" ? "on" : ""} onClick={() => changeTab("other")}>
-                Other artists <b>{results.matches?.length || 0}</b>
+            <div className="tabs" role="tablist" aria-label="Which matches">
+              <button role="tab" aria-selected={activeTab === "other"} onClick={() => changeTab("other")}>
+                Other artists <span className="mono">{results.matches?.length || 0}</span>
               </button>
-              <button role="tab" aria-selected={activeTab === "same"} className={activeTab === "same" ? "on" : ""} onClick={() => changeTab("same")}>
-                Deep cuts by {results.query.artist} <b>{results.sameArtistMatches?.length || 0}</b>
+              <button role="tab" aria-selected={activeTab === "same"} onClick={() => changeTab("same")}>
+                Deep cuts by {results.query.artist} <span className="mono">{results.sameArtistMatches?.length || 0}</span>
               </button>
-              <span className="seg-indicator" style={{ transform: `translateX(${activeTab === "other" ? 0 : 100}%)` }} />
             </div>
 
-            <div key={activeTab}>
-              {list?.map((m, i) => (
+            <div className="list-head">
+              {canSteer ? (
+                <div className="steer" role="group" aria-label="Match on">
+                  <span className="steer-label">Match on</span>
+                  {STEER.map((s) => (
+                    <button key={s.id} type="button" className="chip chip-toggle" aria-pressed={steer === s.id} onClick={() => setSteer(s.id)}>
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span />
+              )}
+              {list.length > 0 && (
+                <button type="button" className="btn btn-sm btn-quiet" onClick={addAllToCrate}>
+                  {list.every((m) => inCrate.has(crateKey(m))) ? <CheckIcon /> : <PlusIcon />} Add all to crate
+                </button>
+              )}
+            </div>
+            {steer !== "all" && (
+              <p className="steer-note muted small" aria-live="polite">
+                {steerHits ? `${steerHits} of ${rawList.length} share the ${MATCH_TAGS[steer].toLowerCase()}. They're at the top.` : `None of these share the ${MATCH_TAGS[steer].toLowerCase()} closely. Try another quality.`}
+              </p>
+            )}
+
+            <div className="list" key={`${activeTab}-${steer}`}>
+              {list.map((m, i) => (
                 <MatchCard
-                  key={`${m.song}-${m.artist}-${i}`}
+                  key={`${m.song}-${m.artist}`}
                   match={m}
-                  index={i}
+                  slot={i + 1}
+                  steer={steer}
                   playing={!!previewUrl(m) && playingUrl === previewUrl(m)}
                   onTogglePreview={() => togglePreview(previewUrl(m))}
                   onExplore={(t) => search({ song: t.song, artist: t.artist })}
+                  inCrate={inCrate.has(crateKey(m))}
+                  onToggleCrate={() => toggleCrate(m)}
                 />
               ))}
-              {!list?.length && <p className="muted center">No matches in this category.</p>}
+              {!list.length && <p className="muted">No matches in this list.</p>}
             </div>
 
-            <button type="button" className="btn-ghost" onClick={reset}>Start a new search</button>
             <p className="footnote">
-              Every song is a real catalog track{sourceNames.length ? `, found via ${sourceNames.join(" + ")}` : ""}.
-              {results.meta?.model ? ` Ranked and explained by Google Gemini (${results.meta.model}).` : ""} Previews via Deezer.
+              Every track here is a real catalog entry{sourceNames.length ? `, found through ${sourceNames.join(" and ")}` : ""}.{" "}
+              {results.meta?.model
+                ? "Gemini ranked them and wrote the reasons, choosing only from that list, so it can't add songs that don't exist."
+                : "They're ranked by listening data."}{" "}
+              Matches come from what the same listeners play and what's known about each song. We don't analyze the audio itself yet. Previews from Deezer.
             </p>
+            <button type="button" className="btn btn-quiet" onClick={reset}>Start over</button>
           </section>
         )}
       </main>
+
+      {crate.length > 0 && !crateOpen && (
+        <button type="button" className="crate-dock glass" onClick={() => setCrateOpen(true)}>
+          <CrateIcon /> <span>Crate</span> <span className="mono">{crate.length}</span>
+          <span className="crate-dock-cta">Open</span>
+        </button>
+      )}
+
+      {crateOpen && (
+        <Crate
+          items={crate}
+          config={config}
+          saving={saving}
+          playingUrl={playingUrl}
+          onTogglePreview={(t) => togglePreview(previewUrl(t))}
+          onClose={() => setCrateOpen(false)}
+          onMove={(from, to) => setCrate((cur) => move(cur, from, to))}
+          onRemove={(i) => setCrate((cur) => cur.filter((_, j) => j !== i))}
+          onClear={clearCrate}
+          onCopy={onCopyCrate}
+          onSpotify={() => onSpotify(cratePlaylist(crate))}
+          onApple={() => onApple(cratePlaylist(crate))}
+        />
+      )}
 
       {toast && (
         <div className={`toast glass ${toast.error ? "toast-error" : ""}`} role="status">
           <span>{toast.message}</span>
           {toast.link && <a href={toast.link} target="_blank" rel="noreferrer">{toast.linkLabel || "Open"}</a>}
-          <button type="button" aria-label="Dismiss" onClick={() => setToast(null)}>×</button>
+          <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setToast(null)}>×</button>
         </div>
       )}
-
-      <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
-        <defs>
-          <linearGradient id="scoreGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#7cf2ff" />
-            <stop offset="100%" stopColor="#c08bff" />
-          </linearGradient>
-        </defs>
-      </svg>
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export class ApiError extends Error {
   constructor(status, code, message) {
     super(message);
@@ -17,11 +19,16 @@ export function getQuery(req) {
   return Object.fromEntries(new URL(req.url || "/", "http://localhost").searchParams);
 }
 
-export async function readJsonBody(req) {
-  if (req.body && typeof req.body === "object") return req.body;
-  let raw = typeof req.body === "string" ? req.body : "";
-  if (!raw) for await (const chunk of req) raw += chunk;
-  return raw ? JSON.parse(raw) : {};
+// Per-request record of upstream failures (rate limits, timeouts, 5xx), so a
+// search that ran with missing sources isn't cached as if it were complete.
+const upstream = new AsyncLocalStorage();
+export const trackUpstream = (fn) => {
+  const store = { failures: 0 };
+  return upstream.run(store, async () => ({ value: await fn(), failures: store.failures }));
+};
+export function noteUpstreamFailure() {
+  const store = upstream.getStore();
+  if (store) store.failures++;
 }
 
 // Wrap a handler so thrown ApiErrors become JSON responses.

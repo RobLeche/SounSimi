@@ -1,6 +1,6 @@
 // Last.fm API — free key from https://www.last.fm/api/account/create
 // Similarity here comes from millions of real listeners' scrobbles.
-import { fetchJson } from "../http.js";
+import { fetchJson, noteUpstreamFailure } from "../http.js";
 
 const BASE = "https://ws.audioscrobbler.com/2.0/";
 
@@ -9,9 +9,14 @@ async function call(apiKey, params) {
   const qs = new URLSearchParams({ ...params, api_key: apiKey, format: "json", autocorrect: "1" });
   try {
     const { ok, body } = await fetchJson(`${BASE}?${qs}`, { headers: { "User-Agent": "SoundSimilar/2.1" } }, 7000);
-    if (!ok || !body || body.error) return null;
-    return body;
+    // Error 6 = "not found", a real answer. Anything else (rate limit 29, outage 11/16, bad key) is a failure.
+    if (!ok || !body || (body.error && body.error !== 6)) {
+      noteUpstreamFailure();
+      return null;
+    }
+    return body.error ? null : body;
   } catch {
+    noteUpstreamFailure();
     return null;
   }
 }
@@ -50,7 +55,3 @@ export async function trackInfo(apiKey, title, artist) {
   };
 }
 
-export async function searchTracks(apiKey, q, limit = 8) {
-  const body = await call(apiKey, { method: "track.search", track: q, limit: String(limit) });
-  return asArray(body?.results?.trackmatches?.track).map((t) => ({ title: t.name, artist: t.artist }));
-}
