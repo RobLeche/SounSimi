@@ -9,7 +9,9 @@ Drop in a song you love and get **real** tracks with the same energy, each with 
 - Links to Spotify, Apple Music, YouTube Music and Deezer
 - **Shareable links**: every result page has its own URL (`?song=…&artist=…`)
 
-What it doesn't do (yet): analyze the audio itself. Matches come from what the same listeners play (Last.fm, Deezer) and what Gemini knows about each song. The copy on the site says so.
+- **Sound check** (optional): listens to the 30-second previews with open-source models and re-ranks the matches by how they actually sound: overall sound, vocals, beat, genre, mood, harmony, tempo. Shows BPM and key (Camelot) on every track. See [Sound check](#sound-check).
+
+Without the sound check, matches come from what the same listeners play (Last.fm, Deezer) and what Gemini knows about each song, and the site says so.
 
 ## How it finds real songs (not made-up ones)
 
@@ -47,9 +49,34 @@ npm test               # Node's built-in test runner, no extra packages
 | `LASTFM_API_KEY` | Strongly recommended | <https://www.last.fm/api/account/create> (free, instant) |
 | `KV_REST_API_URL` / `KV_REST_API_TOKEN` | Optional cache | Vercel → Storage → **Upstash for Redis** (free tier). Added automatically when connected |
 | `SPOTIFY_CLIENT_ID` | Optional | <https://developer.spotify.com/dashboard> |
+| `SOUND_WORKER_URL`, `SOUND_WORKER_TOKEN` | Optional (sound check) | Deploy `worker/` on Modal: see [worker/README.md](worker/README.md) |
+| `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | Optional (sound check) | Supabase → Project Settings → API Keys (secret key, server-only) |
 | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` | Optional | Apple Developer → Keys → MusicKit (paid account) |
 
 Deezer and iTunes need no key.
+
+## Sound check
+
+```
+browser ──/api/recommend──▶ Vercel: listening-data matches (instant) + full candidate pool (kept server-side)
+browser ──/api/sound──────▶ Vercel ──▶ Supabase: features already measured?
+                                   ──▶ worker (Modal): analyze only the new previews ──▶ save to Supabase
+                                   ──▶ pgvector: closest-sounding tracks from every earlier check
+                                   ──▶ score each aspect, blend 75% sound / 25% listening data
+```
+
+- **Any song works.** Nothing is pre-built: each search analyzes the seed and up to 50 real candidates, and every track is analyzed once, ever. A first check takes up to a minute; repeats are instant.
+- **Storage is small.** About 2 KB of numbers per track (no audio), so Supabase's free tier holds a few hundred thousand tracks.
+- **It grows.** Tracks measured for one search can be suggested in later ones ("Found by sound") through the pgvector index, even when no listener data links them.
+- **Same-artist matches** are ranked by sound too, so "Similar by <artist>" finds the songs in their catalog that sound closest.
+
+Setup:
+
+1. Deploy the worker: see [`worker/README.md`](worker/README.md) (Modal, about 5 minutes).
+2. In Vercel, add `SOUND_WORKER_URL`, `SOUND_WORKER_TOKEN`, `SUPABASE_URL` and `SUPABASE_SECRET_KEY` (Supabase → Project Settings → API Keys → secret key; never put it in a `VITE_` variable).
+3. Redeploy and check `/api/health`: `sound.worker` and `sound.database` should both be `true`.
+
+The database schema is in [`supabase/migrations`](supabase/migrations). It's already applied to the `soundsimilar` project.
 
 ## Deploying on Vercel
 
@@ -120,6 +147,10 @@ server/recommend.js  Candidate gathering, ranking, fallbacks
 server/gemini.js     Gemini ranking (constrained to real candidate ids)
 server/sources/      Deezer, Last.fm, iTunes clients
 server/cache.js      Memory + Upstash Redis cache, popular searches
+server/sound.js      Sound check: features from Supabase/worker, library neighbors, ranking
+server/similarity.js Per-aspect scoring, Camelot keys, tempo matching (pure functions)
+worker/              Python sound worker: CLAP + librosa, Modal or Docker
+supabase/            Database schema (pgvector)
 src/                 React app (SearchBox autocomplete, deck + waveform, crate, playlists, sharing)
 test/                Pipeline tests (Gemini can't add songs, title matching, failure tracking)
 ```

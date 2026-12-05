@@ -13,8 +13,18 @@ export const MATCH_TAGS = {
   lyrics: "Lyrics",
 };
 
+// Measured aspects shown on a card, strongest first.
+const SOUND_LABELS = { sound: "sound", vocals: "vocals", beat: "beat", genre: "genre", mood: "mood", harmony: "harmony", tempo: "tempo" };
+
 export default function MatchCard({ match, slot, playing, onTogglePreview, onExplore, inCrate, onToggleCrate, steer }) {
-  const shared = Object.keys(MATCH_TAGS).filter((k) => match.tags?.[k]);
+  const shared = match.scores ? [] : Object.keys(MATCH_TAGS).filter((k) => match.tags?.[k]);
+  const top = match.scores
+    ? Object.keys(SOUND_LABELS)
+        .filter((k) => match.scores[k] != null)
+        .sort((a, b) => match.scores[b] - match.scores[a])
+        .slice(0, 3)
+    : [];
+  const sound = match.sound;
   const score = Math.max(0, Math.min(100, match.matchScore || 0));
   return (
     <article className="slot rise" style={{ "--i": Math.min(slot - 1, 6) }}>
@@ -28,6 +38,13 @@ export default function MatchCard({ match, slot, playing, onTogglePreview, onExp
               {match.artist}
               {match.year ? <span className="mono"> · {match.year}</span> : null}
             </p>
+            {sound && (sound.bpm || sound.camelot) && (
+              <p className="slot-readout mono">
+                {sound.bpm ? `${sound.bpm} BPM` : ""}
+                {sound.bpm && sound.camelot ? " · " : ""}
+                {sound.camelot ? `${sound.camelot}${sound.keyConfident ? "" : "?"}` : ""}
+              </p>
+            )}
           </div>
           <div className="readout" title="How closely this pick matches, from 0 to 100">
             <span className="mono">{score}</span>
@@ -36,6 +53,23 @@ export default function MatchCard({ match, slot, playing, onTogglePreview, onExp
           </div>
         </div>
         <p className="why">{match.why}</p>
+        {match.measured && match.measured !== match.why && <p className="measured">Measured: {match.measured}</p>}
+        {(top.length > 0 || match.fromLibrary) && (
+          <p className="shared">
+            {match.fromLibrary && <span className="badge" title="Not suggested by listening data: found because it sounds close">Found by sound</span>}
+            {top.length > 0 && (
+              <span>
+                Closest on{" "}
+                {top.map((k, i) => (
+                  <span key={k}>
+                    {i > 0 && ", "}
+                    <b className={steer === k ? "hit" : ""}>{SOUND_LABELS[k]}</b> <span className="mono">{Math.round(match.scores[k] * 100)}</span>
+                  </span>
+                ))}
+              </span>
+            )}
+          </p>
+        )}
         {(match.hiddenGem || shared.length > 0) && (
           <p className="shared">
             {match.hiddenGem && <span className="badge">Deep cut</span>}

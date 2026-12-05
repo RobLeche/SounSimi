@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchConfig, fetchPopular, fetchRecommendations, loadRecent, previewUrl, saveRecent } from "./api.js";
+import { fetchConfig, fetchPopular, fetchRecommendations, fetchSound, loadRecent, previewUrl, saveRecent } from "./api.js";
 import { readUrlState, shareResults, syncUrl, tracklistText } from "./lib/share.js";
 import { completeSpotifyLogin, savePlaylist, startSpotifySave } from "./lib/spotify.js";
 import { prepareAppleMusic, saveToAppleMusic } from "./lib/appleMusic.js";
@@ -27,6 +27,23 @@ const ERROR_HINTS = {
 };
 
 const STEER = [{ id: "all", label: "Everything" }, ...Object.entries(MATCH_TAGS).map(([id, label]) => ({ id, label }))];
+
+// Measured aspects (from the sound check). Labels are what the chip says.
+export const SOUND_ASPECTS = { sound: "Sound", vocals: "Vocals", beat: "Beat", genre: "Genre", mood: "Mood", harmony: "Harmony", tempo: "Tempo" };
+const SOUND_STEER = [{ id: "all", label: "Everything" }, ...Object.entries(SOUND_ASPECTS).map(([id, label]) => ({ id, label }))];
+
+// "Hears female vocals, four-on-the-floor kick drum, house music": the top reading per aspect.
+function hears(labels) {
+  const picks = ["vocals", "beat", "genre", "mood"].map((a) => labels?.[a]?.[0]).filter(Boolean);
+  return picks.length ? picks.join(", ") : null;
+}
+
+// Measured steer: half the overall match, half the chosen aspect.
+function soundSteered(list, steer) {
+  if (!list || steer === "all") return list || [];
+  const v = (m) => 0.5 * (m.scores?.overall ?? 0) + 0.5 * (m.scores?.[steer] ?? 0);
+  return [...list].sort((a, b) => v(b) - v(a));
+}
 
 const HOW = [
   "Pick the exact song from the catalog, so we never guess which version you mean.",
@@ -97,6 +114,9 @@ export default function App() {
   const [saving, setSaving] = useState(null);
   const [progress, setProgress] = useState(0);
   const [steer, setSteer] = useState("all");
+  const [sound, setSound] = useState(null); // { status: "loading" | "done" | "error", data?, error? }
+  const [rankBy, setRankBy] = useState("sound");
+  const soundAbort = useRef(null);
   const [crate, setCrate] = useState(loadCrate);
   const [crateOpen, setCrateOpen] = useState(false);
   const audioRef = useRef(null);
@@ -124,6 +144,8 @@ export default function App() {
     setResults(null);
     setActiveTab(tab);
     setSteer("all");
+    soundAbort.current?.abort();
+    setSound(null);
     audioRef.current?.pause();
     setPlayingUrl(null);
     if (push) syncUrl({ song, artist, tab });
@@ -191,6 +213,20 @@ export default function App() {
   }, [search, notify]);
 
   useEffect(() => storeCrate(crate), [crate]);
+
+  // Sound check: once listening-data results are in, ask the server to listen to the previews.
+  const seedSong = results?.query.song;
+  const seedArtist = results?.query.artist;
+  useEffect(() => {
+    if (!config.sound || !seedSong || !results?.query.deezerId) return;
+    const ctrl = new AbortController();
+    soundAbort.current = ctrl;
+    setSound({ status: "loading" });
+    fetchSound(seedSong, seedArtist, ctrl.signal)
+      .then((data) => setSound({ status: "done", data }))
+      .catch((err) => err.name !== "AbortError" && setSound({ status: "error", error: err.message }));
+    return () => ctrl.abort();
+  }, [config.sound, seedSong, seedArtist, results?.query.deezerId]);
 
   useEffect(() => {
     if (results && config.appleMusic) prepareAppleMusic().catch(() => {});
@@ -293,10 +329,19 @@ export default function App() {
     if (window.confirm(`Empty your crate? This removes ${crate.length} ${crate.length === 1 ? "track" : "tracks"}.`)) setCrate([]);
   };
 
-  const rawList = activeTab === "other" ? results?.matches : results?.sameArtistMatches;
-  const list = steered(rawList, steer);
-  const canSteer = (rawList || []).some((m) => Object.values(m.tags || {}).some(Boolean));
-  const steerHits = steer === "all" ? 0 : (rawList || []).filter((m) => m.tags?.[steer]).length;
+  const soundData = sound?.status === "done" ? sound.data : null;
+  const bySound = !!soundData && rankBy === "sound";
+  const shown = bySound ? soundData : results;
+  const rawList = activeTab === "other" ? shown?.matches : shown?.sameArtistMatches;
+  const list = bySound ? soundSteered(rawList, steer) : steered(rawList, steer);
+  const steerOptions = bySound ? SOUND_STEER : STEER;
+  const canSteer = bySound || (rawList || []).some((m) => Object.values(m.tags || {}).some(Boolean));
+  const steerHits = steer === "all" || bySound ? 0 : (rawList || []).filter((m) => m.tags?.[steer]).length;
+  const seedSound = soundData?.query.sound;
+  const changeRank = (next) => {
+    setRankBy(next);
+    setSteer("all");
+  };
   const seedPreview = results ? previewUrl(results.query) : null;
   const seedPlaying = !!seedPreview && playingUrl === seedPreview;
   const popularChips = popular.length >= 3 ? popular.slice(0, 6) : EXAMPLES;
@@ -399,6 +444,24 @@ export default function App() {
                 }}
                 label={seedPlaying ? `Seek in the preview of ${results.query.song}` : `Play a 30-second preview of ${results.query.song}`}
               />
+              {(seedSound || sound?.status === "loading") && (
+                <div className="readouts" aria-live="polite">
+                  {seedSound ? (
+                    <>
+                      {seedSound.bpm && <span className="mono">{seedSound.bpm} BPM</span>}
+                      {seedSound.camelot && (
+                        <span className="mono" title={seedSound.keyConfident ? "Key" : "Key (low confidence)"}>
+                          {seedSound.camelot} · {seedSound.key}{seedSound.keyConfident ? "" : "?"}
+                        </span>
+                      )}
+                      {hears(seedSound.labels) && <span className="hears">Hears {hears(seedSound.labels)}</span>}
+                    </>
+                  ) : (
+                    <span className="listening"><SpinnerIcon /> Listening to the previews. The first check of a song takes up to a minute; after that it's instant.</span>
+                  )}
+                </div>
+              )}
+              {sound?.status === "error" && <p className="muted small deck-note">Sound check unavailable: {sound.error} Showing listening-data matches.</p>}
               {results.query.description && <p className="deck-desc">{results.query.description}</p>}
               <div className="deck-foot">
                 <TrackLinks song={results.query.song} artist={results.query.artist} deezerUrl={results.query.deezerUrl} />
@@ -421,12 +484,20 @@ export default function App() {
 
             {results.meta?.aiNotice && <p className="notice">{results.meta.aiNotice}</p>}
 
+            {soundData && (
+              <div className="rank-by" role="group" aria-label="Rank matches by">
+                <span className="steer-label">Ranked by</span>
+                <button type="button" className="chip chip-toggle" aria-pressed={rankBy === "sound"} onClick={() => changeRank("sound")}>How they sound</button>
+                <button type="button" className="chip chip-toggle" aria-pressed={rankBy === "listeners"} onClick={() => changeRank("listeners")}>Who listens</button>
+              </div>
+            )}
+
             <div className="tabs" role="tablist" aria-label="Which matches">
               <button role="tab" aria-selected={activeTab === "other"} onClick={() => changeTab("other")}>
-                Other artists <span className="mono">{results.matches?.length || 0}</span>
+                Other artists <span className="mono">{shown.matches?.length || 0}</span>
               </button>
               <button role="tab" aria-selected={activeTab === "same"} onClick={() => changeTab("same")}>
-                Deep cuts by {results.query.artist} <span className="mono">{results.sameArtistMatches?.length || 0}</span>
+                Similar by {results.query.artist} <span className="mono">{shown.sameArtistMatches?.length || 0}</span>
               </button>
             </div>
 
@@ -434,7 +505,7 @@ export default function App() {
               {canSteer ? (
                 <div className="steer" role="group" aria-label="Match on">
                   <span className="steer-label">Match on</span>
-                  {STEER.map((s) => (
+                  {steerOptions.map((s) => (
                     <button key={s.id} type="button" className="chip chip-toggle" aria-pressed={steer === s.id} onClick={() => setSteer(s.id)}>
                       {s.label}
                     </button>
@@ -449,13 +520,18 @@ export default function App() {
                 </button>
               )}
             </div>
-            {steer !== "all" && (
+            {steer !== "all" && bySound && (
+              <p className="steer-note muted small" aria-live="polite">
+                Sorted by {SOUND_ASPECTS[steer].toLowerCase()} first, measured from the previews.
+              </p>
+            )}
+            {steer !== "all" && !bySound && (
               <p className="steer-note muted small" aria-live="polite">
                 {steerHits ? `${steerHits} of ${rawList.length} share the ${MATCH_TAGS[steer].toLowerCase()}. They're at the top.` : `None of these share the ${MATCH_TAGS[steer].toLowerCase()} closely. Try another quality.`}
               </p>
             )}
 
-            <div className="list" key={`${activeTab}-${steer}`}>
+            <div className="list" key={`${activeTab}-${steer}-${bySound}`}>
               {list.map((m, i) => (
                 <MatchCard
                   key={`${m.song}-${m.artist}`}
@@ -472,13 +548,21 @@ export default function App() {
               {!list.length && <p className="muted">No matches in this list.</p>}
             </div>
 
+            {bySound ? (
+              <p className="footnote">
+                Ranked by listening to {soundData.meta.analyzed} 30-second Deezer previews: an open-source audio model (CLAP) for overall sound, vocals, beat, genre and mood, plus measured tempo, key and energy.
+                Listening data still counts for a quarter of each score.{soundData.meta.fromLibrary ? ` ${soundData.meta.fromLibrary} ${soundData.meta.fromLibrary === 1 ? "track" : "tracks"} came from earlier sound checks rather than listening data.` : ""}{" "}
+                Tempo and key are estimates; vocals and beat are the model's best reading of a short clip.
+              </p>
+            ) : (
             <p className="footnote">
               Every track here is a real catalog entry{sourceNames.length ? `, found through ${sourceNames.join(" and ")}` : ""}.{" "}
               {results.meta?.model
                 ? "Gemini ranked them and wrote the reasons, choosing only from that list, so it can't add songs that don't exist."
                 : "They're ranked by listening data."}{" "}
-              Matches come from what the same listeners play and what's known about each song. We don't analyze the audio itself yet. Previews from Deezer.
+              Matches come from what the same listeners play and what's known about each song.{config.sound ? " The sound check listens to the previews themselves." : " We don't analyze the audio itself yet."} Previews from Deezer.
             </p>
+            )}
             <button type="button" className="btn btn-quiet" onClick={reset}>Start over</button>
           </section>
         )}

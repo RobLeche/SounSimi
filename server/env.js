@@ -22,6 +22,10 @@ export function config(env = process.env) {
   const appleTeam = pick(env, ["APPLE_TEAM_ID"]);
   const appleKeyId = pick(env, ["APPLE_KEY_ID"]);
   const appleKey = pick(env, ["APPLE_PRIVATE_KEY"]);
+  const workerUrl = pick(env, ["SOUND_WORKER_URL"]);
+  const workerToken = pick(env, ["SOUND_WORKER_TOKEN"]);
+  const dbUrl = pick(env, ["SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "VITE_SUPABASE_URL"]);
+  const dbKey = pick(env, ["SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY"]);
   return {
     geminiKey: gemini?.value || null,
     geminiKeyName: gemini?.name || null,
@@ -32,6 +36,8 @@ export function config(env = process.env) {
     apple: appleTeam && appleKeyId && appleKey
       ? { teamId: appleTeam.value, keyId: appleKeyId.value, privateKey: appleKey.value.replace(/\\n/g, "\n") }
       : null,
+    worker: workerUrl && workerToken ? { url: workerUrl.value.replace(/\/(analyze)?\/?$/, ""), token: workerToken.value } : null,
+    db: dbUrl && dbKey ? { url: dbUrl.value.replace(/\/$/, ""), key: dbKey.value } : null,
     seenGeminiNames: GEMINI_NAMES.filter((n) => n in env),
   };
 }

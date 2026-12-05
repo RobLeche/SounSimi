@@ -6,6 +6,7 @@ import * as deezer from "./sources/deezer.js";
 import * as itunes from "./sources/itunes.js";
 import { trackKey } from "./sources/normalize.js";
 import { appleDeveloperToken } from "./apple.js";
+import { soundCheck } from "./sound.js";
 
 const DAY = 86400;
 const FRESH_SEARCHES_PER_MINUTE = 20;
@@ -13,16 +14,15 @@ const clientIp = (req) =>
   String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim() || req.headers?.["x-real-ip"] || req.socket?.remoteAddress || "unknown";
 const cdn = (sMaxAge, swr = sMaxAge * 7) => ({ "Cache-Control": `public, max-age=0, s-maxage=${sMaxAge}, stale-while-revalidate=${swr}` });
 
-// GET /api/recommend?song=…&artist=…
-export const recommendHandler = route(async (req, res, env) => {
-  const cfg = config(env);
-  const input = getQuery(req);
-  // Cache key includes which sources are configured, so adding a key later
-  // doesn't keep serving older, lower-quality cached results.
-  const variant = `${cfg.geminiKey ? "ai" : "raw"}${cfg.lastfmKey ? "+lf" : ""}`;
-  const keyFor = (song, artist) => `rec:v3:${variant}:${trackKey(song || "", artist || "")}`;
-  const key = keyFor(input.song, input.artist);
+// Cache key includes which sources are configured, so adding a key later
+// doesn't keep serving older, lower-quality cached results.
+const recKey = (cfg, song, artist) =>
+  `rec:v4:${cfg.geminiKey ? "ai" : "raw"}${cfg.lastfmKey ? "+lf" : ""}:${trackKey(song || "", artist || "")}`;
 
+// Listening-data recommendation (cached), including the full candidate pool.
+async function getRecommendation(cfg, req, input) {
+  const keyFor = (song, artist) => recKey(cfg, song, artist);
+  const key = keyFor(input.song, input.artist);
   let result = await cacheGet(cfg.redis, key);
   let cacheStatus = "HIT";
   if (!result) {
@@ -42,11 +42,43 @@ export const recommendHandler = route(async (req, res, env) => {
     const canonical = keyFor(result.query.song, result.query.artist);
     if (canonical !== key) await cacheSet(cfg.redis, canonical, result, ttl);
   }
+  return { result, cacheStatus };
+}
+
+// GET /api/recommend?song=…&artist=…
+export const recommendHandler = route(async (req, res, env) => {
+  const cfg = config(env);
+  const { result, cacheStatus } = await getRecommendation(cfg, req, getQuery(req));
   // Only songs confirmed on Deezer reach the public "Popular" list, never raw input.
   if (result.query.deezerId) await bumpPopular(cfg.redis, { song: result.query.song, artist: result.query.artist });
 
   const edge = result.meta.aiNotice || result.meta.partial ? cdn(600, 3600) : cdn(DAY, 7 * DAY);
-  sendJson(res, 200, { ...result, meta: { ...result.meta, cache: cacheStatus } }, { ...edge, "X-Cache": cacheStatus });
+  const { pool, ...publicResult } = result; // the candidate pool stays on the server
+  sendJson(res, 200, { ...publicResult, meta: { ...result.meta, cache: cacheStatus } }, { ...edge, "X-Cache": cacheStatus });
+});
+
+// GET /api/sound?song=…&artist=… — re-rank by how the previews actually sound.
+const FRESH_SOUND_CHECKS_PER_MINUTE = 6;
+export const soundHandler = route(async (req, res, env) => {
+  const cfg = config(env);
+  if (!cfg.worker || !cfg.db) throw new ApiError(404, "not_configured", "Sound analysis isn't set up on this server.");
+  const input = getQuery(req);
+  const { result: rec } = await getRecommendation(cfg, req, input);
+  const key = `sound:v1:${trackKey(rec.query.song, rec.query.artist)}`;
+  let sound = await cacheGet(cfg.redis, key);
+  let cacheStatus = "HIT";
+  if (!sound) {
+    cacheStatus = "MISS";
+    if (await overLimit(cfg.redis, `sound:${clientIp(req)}`, FRESH_SOUND_CHECKS_PER_MINUTE)) {
+      throw new ApiError(429, "slow_down", "Sound checks take real listening time. Give it a minute and try again.");
+    }
+    const run = await trackUpstream(() => soundCheck(cfg, rec));
+    sound = run.value;
+    // A check where many previews failed gets retried sooner.
+    const partial = run.failures > 0 || sound.meta.failed > 3;
+    await cacheSet(cfg.redis, key, sound, partial ? 1800 : 7 * DAY);
+  }
+  sendJson(res, 200, { ...sound, meta: { ...sound.meta, cache: cacheStatus } }, { "Cache-Control": "public, max-age=0, s-maxage=3600, stale-while-revalidate=86400", "X-Cache": cacheStatus });
 });
 
 // GET /api/search?q=… — autocomplete with real catalog tracks.
@@ -101,6 +133,7 @@ export const configHandler = route(async (req, res, env) => {
     appleMusic: !!cfg.apple,
     ai: !!cfg.geminiKey,
     lastfm: !!cfg.lastfmKey,
+    sound: !!(cfg.worker && cfg.db),
   }, cdn(300, 3600));
 });
 
@@ -139,6 +172,7 @@ export const healthHandler = route(async (req, res, env) => {
     lastfm: { configured: !!cfg.lastfmKey },
     deezer: { configured: true, note: "No key needed" },
     cache: cfg.redis ? "upstash-redis + memory" : "memory only",
+    sound: { worker: !!cfg.worker, database: !!cfg.db },
     spotify: { configured: !!cfg.spotifyClientId },
     appleMusic: { configured: !!cfg.apple },
     hints,
@@ -153,4 +187,5 @@ export const routes = {
   "/api/config": configHandler,
   "/api/apple-token": appleTokenHandler,
   "/api/health": healthHandler,
+  "/api/sound": soundHandler,
 };

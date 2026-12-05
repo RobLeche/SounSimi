@@ -74,6 +74,16 @@ function shape(c, seed, pick) {
   };
 }
 
+const toPool = (c) => ({
+  deezerId: c.deezerId,
+  song: c.title,
+  artist: c.artist,
+  artwork: c.artwork || null,
+  deezerUrl: c.deezerUrl || null,
+  listen: heuristicScore(c), // 50..97 from listening data
+  sources: [...c.sources],
+});
+
 async function gatherCandidates(cfg, seed) {
   const artistId = seed.deezerArtistId;
   const [lfSimilar, radio, related, dzTop, lfTop] = await Promise.all([
@@ -216,6 +226,12 @@ export async function recommend(cfg, song, artist) {
     },
     matches,
     sameArtistMatches,
+    // Every real candidate (not just the top picks), kept server-side for the sound check.
+    pool: {
+      seedArtistId: seed.deezerArtistId || null,
+      others: others.filter((c) => c.deezerId).map((c) => toPool(c)),
+      same: same.filter((c) => c.deezerId).map((c) => toPool(c)),
+    },
     meta: { model, aiNotice, sources: [...sources], generatedAt: new Date().toISOString() },
   };
 }

@@ -19,6 +19,9 @@ async function getJson(url, signal) {
 export const fetchRecommendations = (song, artist, signal) =>
   getJson(`/api/recommend?song=${encodeURIComponent(song)}&artist=${encodeURIComponent(artist)}`, signal);
 
+export const fetchSound = (song, artist, signal) =>
+  getJson(`/api/sound?song=${encodeURIComponent(song)}&artist=${encodeURIComponent(artist)}`, signal);
+
 export const fetchSuggestions = (q, signal) => getJson(`/api/search?q=${encodeURIComponent(q)}`, signal).then((d) => d.results || []);
 
 export const fetchConfig = () => getJson("/api/config").catch(() => ({}));
